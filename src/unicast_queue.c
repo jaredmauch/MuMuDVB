@@ -73,10 +73,12 @@ void unicast_data_send(mumudvb_channel_t *actual_channel, unicast_parameters_t *
 		unicast_client_t *actual_client;
 		unicast_client_t *temp_client;
 		int written_len;
+		int send_errno; //errno of the last send(), saved because logging/other calls can overwrite errno
 		unsigned char *buffer;
 		int buffer_len;
 		int data_from_queue;
 		int packets_left;
+		int client_removed; //set when the current client was disconnected, actual_client is then already the next one
 		struct timeval tv;
 
 		actual_client=actual_channel->clients;
@@ -85,6 +87,7 @@ void unicast_data_send(mumudvb_channel_t *actual_channel, unicast_parameters_t *
 			buffer=actual_channel->buf;
 			buffer_len=actual_channel->nb_bytes;
 			data_from_queue=0;
+			client_removed=0;
 			if(actual_client->queue.packets_in_queue!=0)
 			{
 				//already some packets in the queue we enqueue the new one and try to send the queued ones
@@ -111,6 +114,8 @@ void unicast_data_send(mumudvb_channel_t *actual_channel, unicast_parameters_t *
 			{
 				//we send the data
 				written_len=send(actual_client->Socket,(const char *)buffer, buffer_len,MSG_NOSIGNAL);
+				//errno is only meaningful if send() failed, otherwise it may be stale
+				send_errno=(written_len<0) ? errno : 0;
 				//We check if all the data was successfully written
 				if(written_len<buffer_len)
 				{
@@ -118,16 +123,19 @@ void unicast_data_send(mumudvb_channel_t *actual_channel, unicast_parameters_t *
 					packets_left=0; //we don't send more packets to this client
 					if(written_len==-1)
 					{
-						if(errno != actual_client->last_write_error)
+						if(send_errno != actual_client->last_write_error)
 						{
 							socket_to_string(actual_client->Socket, addr_buf, sizeof(addr_buf));
 
 							log_message(log_module, MSG_DEBUG, "New error when writing to client %s : %s\n",
 									addr_buf,
-									strerror(errno));
-							actual_client->last_write_error=errno;
-							written_len=0;
+									strerror(send_errno));
+							actual_client->last_write_error=send_errno;
 						}
+						//Nothing was written, whether or not this error is new. Without this,
+						//written_len stays at -1 and buffer+written_len / buffer_len-written_len
+						//below read one byte before the buffer when queuing the data.
+						written_len=0;
 					}
 					else
 					{
@@ -138,7 +146,7 @@ void unicast_data_send(mumudvb_channel_t *actual_channel, unicast_parameters_t *
 								actual_channel->nb_bytes,
 								written_len);
 					}
-					if(!(unicast_vars->flush_on_eagain &&(errno==EAGAIN)))//Debug feature : we can drop data if eagain error
+					if(!(unicast_vars->flush_on_eagain &&(send_errno==EAGAIN)))//Debug feature : we can drop data if eagain error
 					{
 						//No drop on eagain or no eagain
 						if(!data_from_queue)
@@ -176,7 +184,7 @@ void unicast_data_send(mumudvb_channel_t *actual_channel, unicast_parameters_t *
 
 						log_message( log_module, MSG_DETAIL,"Error when writing to client %s : %s\n",
 								addr_buf,
-								strerror(errno));
+								strerror(send_errno));
 						gettimeofday (&tv, (struct timezone *) NULL);
 						actual_client->first_error_time = tv.tv_sec;
 						actual_client->consecutive_errors=1;
@@ -193,6 +201,7 @@ void unicast_data_send(mumudvb_channel_t *actual_channel, unicast_parameters_t *
 							temp_client=actual_client->chan_next;
 							unicast_close_connection(unicast_vars,actual_client->Socket);
 							actual_client=temp_client;
+							client_removed=1;
 						}
 					}
 				}
@@ -234,7 +243,8 @@ void unicast_data_send(mumudvb_channel_t *actual_channel, unicast_parameters_t *
 				}
 			}
 
-			if(actual_client) //Can be null if the client was destroyed
+			//If the client was destroyed, actual_client already points to the next one, we must not skip it
+			if(actual_client && !client_removed) //Can be null if the client was destroyed
 				actual_client=actual_client->chan_next;
 		}
 	}

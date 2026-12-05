@@ -151,6 +151,7 @@
 #include "rtp.h"
 #include "log.h"
 #include "hls.h"
+#include "atsc_psip.h"
 
 #if defined __UCLIBC__ || defined ANDROID
 #define program_invocation_short_name "mumudvb"
@@ -200,8 +201,13 @@ char *cmdline_get_override(int *idx, char *current_line, int argc, char **argv) 
     while (idx && *idx < argc - 1) {
 	(*idx)++;
 	if (strlen(argv[*idx - 1]) == 2 && !memcmp(argv[*idx - 1], "-o", 2)) {
+	    if (strlen(argv[*idx]) >= CONF_LINELEN) {
+		log_message(log_module, MSG_ERROR, "Override from command line too long (max %d), ignored\n", CONF_LINELEN - 1);
+		return NULL;
+	    }
 	    log_message(log_module, MSG_DEBUG, "Override from command line: %s\n", argv[*idx]);
-	    return strcpy(current_line, argv[*idx]);
+	    snprintf(current_line, CONF_LINELEN, "%s", argv[*idx]);
+	    return current_line;
 	}
     }
     return NULL;
@@ -235,6 +241,10 @@ int main (int argc, char **argv)
 
 	pthread_mutex_init(&chan_p.lock,NULL);
 	chan_p.psi_tables_filtering=PSI_TABLES_FILTERING_NONE;
+
+	/* ATSC PSIP: discover and forward EIT/ETT PIDs from the MGT */
+	atsc_psip_t atsc_psip;
+	atsc_psip_init(&atsc_psip);
 
 	//sap announces variables
 	sap_p_t sap_p;
@@ -510,6 +520,11 @@ int main (int argc, char **argv)
 				exit(ERROR_CONF);
 		}
 		else if((iRet=read_multicast_configuration(&multi_p, c_chan, substring))) //Read the line concerning the multicast parameters
+		{
+			if(iRet==-1)
+				exit(ERROR_CONF);
+		}
+		else if((iRet=atsc_psip_read_configuration(&atsc_psip, substring))) // ATSC PSIP EIT/ETT forwarding
 		{
 			if(iRet==-1)
 				exit(ERROR_CONF);
@@ -1072,10 +1087,6 @@ int main (int argc, char **argv)
 
 	if(stats_infos.show_traffic)
 		log_message( log_module, MSG_INFO,"The traffic will be shown every %d second%c\n",stats_infos.show_traffic_interval, stats_infos.show_traffic_interval > 1? 's':' ');
-
-
-
-	printf("%s %p\n", __func__,  &chan_p);
 	/******************************************************/
 	// Monitor Thread
 	/******************************************************/
@@ -1236,7 +1247,15 @@ int main (int argc, char **argv)
 	//PSIP : Program and System Information Protocol
 	//Specific to ATSC, this is more or less the equivalent of sdt plus other stuff
 	if(tune_p.fe_type==FE_ATSC)
+	{
 		chan_p.asked_pid[PSIP_PID]=PID_ASKED;
+		/* Full EIT/ETT passthrough for validation; per-source_id filter stays off
+		 * (sort_eit remains DVB-only). Re-enable atsc_psip.sort_guide later if needed. */
+		atsc_psip.sort_guide = 0;
+		if(atsc_psip.enabled)
+			log_message(log_module, MSG_INFO,
+					"ATSC: will parse MGT to forward full PSIP EIT/ETT PIDs (disable with atsc_psip_eit=0)\n");
+	}
 
 	/*****************************************************/
 	//Set the filters
@@ -1556,6 +1575,9 @@ int main (int argc, char **argv)
 				(card_buffer.read_buff_pos+TS_PACKET_SIZE)<=card_buffer.bytes_read;
 				card_buffer.read_buff_pos+=TS_PACKET_SIZE)//we loop on the subpackets
 		{
+			if(get_interrupted())
+				break;
+
 			if (chan_p.t2mi_pid > 0) {
 			    actual_ts_packet=card_buffer.t2mi_buffer+card_buffer.read_buff_pos;
 			} else {
@@ -1612,14 +1634,34 @@ int main (int argc, char **argv)
 				iRet = autoconf_new_packet(pid, actual_ts_packet, &auto_p,  &fds, &chan_p, &tune_p, &multi_p, &unic_p, server_id, scam_vars_ptr);
 				if(iRet)
 				{
-					log_message( log_module,  MSG_ERROR, "Autoconf error %d", iRet);
+					/* Real errors are ERROR_* << 8; ignore any leftover signal values */
+					if(iRet >= (1<<8))
+						log_message( log_module,  MSG_ERROR, "Autoconf error %d", iRet>>8);
 					set_interrupted(iRet);
+					break;
 				}
 			}
 
 			/******************************************************/
 			//   AUTOCONFIGURATION PART FINISHED
 			/******************************************************/
+
+			/******************************************************/
+			// ATSC PSIP: MGT discovery + EIT-0/ETT title/description
+			/******************************************************/
+			if(!ScramblingControl &&
+					(tune_p.fe_type == FE_ATSC) &&
+					atsc_psip.enabled &&
+					(pid == PSIP_PID || atsc_psip_is_extra_pid(&atsc_psip, pid)))
+			{
+				iRet = atsc_psip_new_packet(&atsc_psip, pid, actual_ts_packet, &chan_p, &fds,
+						tune_p.card_dev_path, tune_p.tuner);
+				if(iRet)
+				{
+					log_message(log_module, MSG_ERROR, "ATSC PSIP error %d", iRet);
+					set_interrupted(ERROR_MEMORY<<8);
+				}
+			}
 
 			/******************************************************/
 			//Pat rewrite
@@ -1670,7 +1712,11 @@ int main (int argc, char **argv)
 				//If it's a mandatory PID we send it
 				if((pid<MAX_MANDATORY_PID_NUMBER) && (mandatory_pid[pid]==1))
 					send_packet=1;
-				if ((pid == PSIP_PID) && (tune_p.fe_type==FE_ATSC))
+				/* ATSC base PSIP (TVCT/CVCT/MGT/STT) always; EIT/ETT raw only if not sorting */
+				if ((tune_p.fe_type==FE_ATSC) && (pid == PSIP_PID))
+					send_packet=1;
+				else if ((tune_p.fe_type==FE_ATSC) && atsc_psip_is_extra_pid(&atsc_psip, pid) &&
+						!atsc_psip.sort_guide)
 					send_packet=1;
 
 
@@ -1743,7 +1789,7 @@ int main (int argc, char **argv)
 					send_packet=sdt_rewrite_new_channel_packet(actual_ts_packet, &rewrite_vars, &chan_p.channels[ichan], ichan);
 
 				/******************************************************/
-				//Rewrite EIT
+				//Rewrite EIT (DVB PID 18)
 				/******************************************************/
 				if((send_packet==1) &&//no need to check packets we don't send
 						(pid == 18) && //This is a EIT PID
@@ -1753,6 +1799,21 @@ int main (int argc, char **argv)
 					eit_rewrite_new_channel_packet(actual_ts_packet, &rewrite_vars, &chan_p.channels[ichan],
 							&unic_p, scam_vars_ptr);
 					send_packet=0; //for EIT it is sent by the rewrite function itself
+				}
+
+				/******************************************************/
+				//ATSC EIT/ETT guide filter (per channel source_id)
+				// Forward original section payloads; rewrite CC only.
+				/******************************************************/
+				if (atsc_psip.sort_guide &&
+						(tune_p.fe_type == FE_ATSC) &&
+						atsc_psip_is_extra_pid(&atsc_psip, pid))
+				{
+					unsigned char guide_ts[TS_PACKET_SIZE];
+					if (atsc_psip_filter_guide_packet(&atsc_psip, &chan_p.channels[ichan],
+							pid, actual_ts_packet, guide_ts))
+						buffer_func(&chan_p.channels[ichan], guide_ts, &unic_p, scam_vars_ptr);
+					send_packet = 0;
 				}
 
 				/******************************************************/
@@ -1810,6 +1871,7 @@ int main (int argc, char **argv)
 		log_message( log_module,  MSG_INFO,
 				"We have got %d overflow errors\n",card_buffer.overflow_number );
 	mumudvb_close_goto:
+	atsc_psip_free(&atsc_psip);
 	//If the thread is not started, we don't send the nonexistent address of monitor_thread_params
 	return mumudvb_close(no_daemon,
 			pthread_equal(monitorthread, pthread_self()) ? NULL:&monitor_thread_params,
@@ -1864,7 +1926,11 @@ static void SignalHandler (int signum)
 	}
 	else if (signum != SIGPIPE)
 	{
-		log_message( log_module,  MSG_ERROR, "Caught signal %d", signum);
+		/* SIGINT/SIGTERM are normal shutdown; other signals are unexpected */
+		if (signum == SIGINT || signum == SIGTERM)
+			log_message( log_module,  MSG_INFO, "Caught signal %d - closing cleanly", signum);
+		else
+			log_message( log_module,  MSG_ERROR, "Caught signal %d", signum);
 		set_interrupted(signum);
 	}
 	signal (signum, SignalHandler);

@@ -62,6 +62,18 @@ int mumu_init_chan(mumudvb_channel_t *chan)
 	chan->scrambled_channel = 0;
 	chan->generated_pat_version=-1;
 	chan->generated_sdt_version=-1;
+	chan->pmt_version=-1;
+	chan->atsc_source_id = -1;
+	chan->atsc_event_id = -1;
+	chan->atsc_event_end_gps = 0;
+	chan->atsc_program_title[0] = '\0';
+	chan->atsc_program_description[0] = '\0';
+	for (int i = 0; i < 8; i++)
+	{
+		chan->atsc_guide_cc_pids[i] = -1;
+		chan->atsc_guide_cc_vals[i] = 0;
+		chan->atsc_guide_match[i] = 0;
+	}
 	//We alloc the channel pmt_packet (useful for autoconf and cam)
 	if(chan->pmt_packet==NULL)
 	{
@@ -130,6 +142,40 @@ void chan_pmt_need_update( mumudvb_channel_t *chan, unsigned char *buf)
 	}
 }
 
+/** @brief Log any SCTE-35 (stream_type 0x86) elementary streams listed in a PMT. */
+static void chan_log_scte35_in_pmt(mumudvb_channel_t *channel, mumudvb_ts_packet_t *pmt)
+{
+	pmt_t *header;
+	pmt_info_t *es;
+	int program_info_length;
+	int section_len;
+	int descr_section_len;
+	int i;
+	int pid;
+
+	if (!channel || !pmt || pmt->len_full < PMT_LEN)
+		return;
+
+	header = (pmt_t *)pmt->data_full;
+	section_len = pmt->len_full;
+	program_info_length = HILO(header->program_info_length);
+
+	for (i = program_info_length + PMT_LEN; i <= section_len - (PMT_INFO_LEN + 4); i += descr_section_len + PMT_INFO_LEN)
+	{
+		es = (pmt_info_t *)(pmt->data_full + i);
+		descr_section_len = HILO(es->ES_info_length);
+		if (i + PMT_INFO_LEN + descr_section_len > section_len - 4)
+			break;
+		if (es->stream_type == 0x86)
+		{
+			pid = HILO(es->elementary_PID);
+			log_message(log_module, MSG_INFO,
+					"SCTE-35 cue stream (PMT stream_type 0x86) on channel \"%s\" SID %d elementary PID %d\n",
+					channel->name, channel->service_id, pid);
+		}
+	}
+}
+
 
 int chan_pmt_ok(mumudvb_channel_t *channel, mumudvb_ts_packet_t *pmt)
 {
@@ -162,6 +208,8 @@ int chan_pmt_ok(mumudvb_channel_t *channel, mumudvb_ts_packet_t *pmt)
 	}
 	else//We update the PMT version stored
 		channel->pmt_version=header->version_number;
+
+	chan_log_scte35_in_pmt(channel, pmt);
 
 	return 1;
 }
@@ -374,8 +422,11 @@ void update_chan_net(mumu_chan_p_t *chan_p, auto_p_t *auto_p, multi_p_t *multi_p
 				//SID
 				sprintf(number,"%04x",chan_p->channels[ichan].service_id);
 				mumu_string_replace(ip,&len,0,"%sid",number);
-				strncpy(chan_p->channels[ichan].ip6Out,ip,IPV6_CHAR_LEN);
-				chan_p->channels[ichan].ip6Out[IPV6_CHAR_LEN-1]='\0';
+				{
+					size_t ip6_len = strnlen(ip, sizeof(chan_p->channels[ichan].ip6Out) - 1);
+					memcpy(chan_p->channels[ichan].ip6Out, ip, ip6_len);
+					chan_p->channels[ichan].ip6Out[ip6_len] = '\0';
+				}
 			}
 		}
 
@@ -497,7 +548,8 @@ void update_chan_filters(mumu_chan_p_t *chan_p, char *card_base_path, int tuner,
 	for (int ipid = MAX_MANDATORY_PID_NUMBER; ipid < 8193; ipid++)
 	{
 		//Now we have the PIDs we look for those who disappeared
-		if(chan_p->asked_pid[ipid]==PID_ASKED && asked_pid[ipid]!=PID_ASKED && ipid != PSIP_PID)
+		//Keep the ATSC base PSIP PID and permanent PIDs (MGT EIT/ETT) open
+		if(chan_p->asked_pid[ipid]==PID_ASKED && asked_pid[ipid]!=PID_ASKED && ipid != PSIP_PID && !chan_p->permanent_pid[ipid])
 		{
 			log_message( log_module,  MSG_INFO, "Update : PID %d does not belong to any channel anymore, we close the filter", ipid);
 #ifndef _WIN32

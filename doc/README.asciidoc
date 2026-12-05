@@ -63,7 +63,7 @@ Features overview
 - Support for HTTP unicast see <<unicast,http unicast>> section
 - Support for RTP headers (only for multicast)
 - Support for HLS file output (see HLS section in `doc/README_CONF.asciidoc`)
-- CAM menu access while streaming (using a web/AJAX interface - see WEBSERVICES.asciidoc)
+- ATSC PSIP: forward TVCT/CVCT on the base PSIP PID and (by default) parse the MGT to forward EIT/ETT PIDs so clients can show program titles (`atsc_psip_eit`, see README_CONF)
 - Software descrambling through oscam dvbapi and libdvbcsa
 - Flexible configuration mechanism using templates
 - Support for embedded platforms based on UCLIBC and ANDROID
@@ -499,6 +499,9 @@ vlc http://10.0.0.1:4242/playlist.m3u
 In this playlist the channels will be announced with URLs type `/bysid/` (see below), if you want a playlist for single channel sockets, use the URL `/playlist_port.m3u`.
 
 [NOTE]
+On ATSC, when EIT-0 / ETT data has been decoded, `#EXTINF` entries include the current program title in the display name (e.g. `WDIV-HD - Evening News`) and expose `tvg-name`, `tvg-title`, and `tvg-description` attributes when available.
+
+[NOTE]
 Playlists for multicast are also generated, they are accessible using the following names: "playlist_multicast.m3u" and "playlist_multicast_vlc.m3u"
 
 
@@ -561,6 +564,8 @@ If you server is listening on the ip 10.0.1 and the port 4242,
 To get the channel list (in basic html) just enter the address `http://10.0.0.1:4242/channels_list.html` in your web browser.
 
 To get the channel list (in JSON) just enter the address `http://10.0.0.1:4242/channels_list.json` in your web browser.
+
+On ATSC, when EIT-0 / ETT data has been decoded, these lists include the current `program_name` and `program_description` (empty when unknown).
 
 HTTP unicast and monitoring
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -861,6 +866,8 @@ This option will make MuMuDVB stream only the EIT packets corresponding to the s
 The EIT PID contains the description of the current program and the future programs. It is used to build the Electronic Program Guide.
 
 To enable EIT sorting, add `sort_eit=1` to your config file. 
+
+On ATSC, the same option also filters PSIP EIT/ETT: each channel only gets the original TS packets for guide sections matching its VCT `source_id` (so a unicast `/bysid/<sid>` client does not receive other services' program guide).
 
 [NOTE]
 If you don't use full autoconfiguration, EIT sorting needs the `service_id` option for each channel to specify the service id.

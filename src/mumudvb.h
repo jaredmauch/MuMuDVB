@@ -196,6 +196,7 @@ enum
 	PID_EXTRA_VBITELETEXT,
 	PID_EXTRA_TELETEXT,
 	PID_EXTRA_SUBTITLE,
+	PID_EXTRA_SCTE35,
 	PID_EXTRA_APPLICATION_SIGNALLING,
 	PID_ECM,
 	PID_EMM
@@ -349,6 +350,21 @@ typedef struct mumudvb_channel_t{
 	char name[MAX_NAME_LEN];
 	MU_F_T(name)
 	char service_name[MAX_NAME_LEN];
+	/** ATSC PSIP source_id from TVCT/CVCT (for EIT/ETT matching), -1 if unknown */
+	int atsc_source_id;
+	/** Current ATSC event_id from EIT-0, -1 if unknown */
+	int atsc_event_id;
+	/** GPS end time (start + length) of current ATSC event; 0 if unknown */
+	uint32_t atsc_event_end_gps;
+	/** Current program title from ATSC EIT-0 */
+	char atsc_program_title[MAX_NAME_LEN];
+	/** Extended description from ATSC event ETT (when present) */
+	char atsc_program_description[MAX_NAME_LEN];
+	/** Continuity counters / section-match state for forwarded ATSC guide PIDs (per PID) */
+	int atsc_guide_cc_pids[8];
+	int atsc_guide_cc_vals[8];
+	/** 1 = forward continuations for the PID in the parallel atsc_guide_cc_pids slot */
+	int atsc_guide_match[8];
 
 	/* The PID information for this channel*/
 	pid_i_t pid_i;
@@ -562,6 +578,8 @@ typedef struct mumu_chan_p_t{
 	//Asked pids //used for filtering
 	/** this array contains the pids we want to filter,*/
 	uint8_t asked_pid[8193];
+	/** PIDs that must stay open even if no channel lists them (ATSC PSIP EIT/ETT from MGT). */
+	uint8_t permanent_pid[8193];
 	/** The number of TS discontinuities per PID **/
 	int16_t continuity_counter_pid[8193]; //on 16 bits for storing the initial -1
 	uint8_t check_cc;

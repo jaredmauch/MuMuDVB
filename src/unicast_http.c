@@ -99,17 +99,17 @@ unicast_send_play_list_unicast (int number_of_channels, mumudvb_channel_t *chann
 int
 unicast_send_play_list_multicast (int number_of_channels, mumudvb_channel_t* channels, int Socket, int vlc, unicast_parameters_t *unicast_vars);
 int
-unicast_send_streamed_channels_list_js (int number_of_channels, mumudvb_channel_t *channels, void* cam_p_v, int Socket);
+unicast_send_streamed_channels_list_js (int number_of_channels, mumudvb_channel_t *channels, void* cam_p_v, int master_unicast_port, int Socket);
 int
 unicast_send_signal_power_js (int Socket, strength_parameters_t *strengthparams);
 int
 unicast_send_channel_traffic_js (int number_of_channels, mumudvb_channel_t *channels, int Socket);
 int
-unicast_send_json_state (int number_of_channels, mumudvb_channel_t* channels, int Socket, strength_parameters_t* strengthparams, auto_p_t* auto_p, void* cam_p_v, void* scam_vars_v);
+unicast_send_json_state (int number_of_channels, mumudvb_channel_t* channels, int Socket, strength_parameters_t* strengthparams, auto_p_t* auto_p, void* cam_p_v, void* scam_vars_v, int master_unicast_port);
 int
 unicast_send_prometheus (int number_of_channels, mumudvb_channel_t* channels, int Socket, strength_parameters_t* strengthparams);
 int
-unicast_send_xml_state (int number_of_channels, mumudvb_channel_t* channels, int Socket, strength_parameters_t* strengthparams, auto_p_t* auto_p, void* cam_p_v, void* scam_vars_v);
+unicast_send_xml_state (int number_of_channels, mumudvb_channel_t* channels, int Socket, strength_parameters_t* strengthparams, auto_p_t* auto_p, void* cam_p_v, void* scam_vars_v, int master_unicast_port);
 int
 unicast_send_cam_menu (int Socket, void *cam_p);
 int
@@ -539,8 +539,8 @@ unicast_client_t *unicast_accept_connection(unicast_parameters_t *unicast_vars, 
 	struct sockaddr_storage fromAddrIn = { 0, };
 	struct sockaddr_storage toAddrIn = { 0, };
 
-	char fromBuf[INET6_ADDRSTRLEN];
-	char toBuf[INET6_ADDRSTRLEN];
+	char fromBuf[IPV6_CHAR_LEN];
+	char toBuf[IPV6_CHAR_LEN];
 
 	l = sizeof(struct sockaddr_storage);
 	fromSocket = accept(socketIn, (struct sockaddr *)&fromAddrIn, &l);
@@ -694,6 +694,11 @@ int unicast_handle_message(unicast_parameters_t *unicast_vars,
 	/************ auto increasing buffer to receive the message **************/
 	if((client->buffersize-client->bufferpos)<RECV_BUFFER_MULTIPLE)
 	{
+		if (client->buffersize + RECV_BUFFER_MULTIPLE + 1 > RECV_BUFFER_MAX)
+		{
+			log_message( log_module, MSG_WARN,"HTTP request from client exceeds %d bytes, closing\n", RECV_BUFFER_MAX);
+			return -1;
+		}
 		client->buffer=realloc(client->buffer,(client->buffersize + RECV_BUFFER_MULTIPLE+1)*sizeof(char)); //the +1 if for the \0 at the end
 		if(client->buffer==NULL)
 		{
@@ -932,13 +937,13 @@ int unicast_handle_message(unicast_parameters_t *unicast_vars,
 			else if(strstr(client->buffer +pos ,"/channels_list.json ")==(client->buffer +pos))
 			{
 				log_message( log_module, MSG_DETAIL,"Channel list Json\n");
-				unicast_send_streamed_channels_list_js (number_of_channels, channels, scam_vars, client->Socket);
+				unicast_send_streamed_channels_list_js (number_of_channels, channels, scam_vars, unicast_vars->portOut, client->Socket);
 				return -2; //We close the connection afterwards
 			}
 			else if(strstr(client->buffer +pos ,"/monitor/state.json ")==(client->buffer +pos))
 			{
 				log_message( log_module, MSG_DETAIL,"HTTP request for state in Json\n");
-				unicast_send_json_state(number_of_channels, channels, client->Socket, strengthparams, auto_p, cam_p, scam_vars);
+				unicast_send_json_state(number_of_channels, channels, client->Socket, strengthparams, auto_p, cam_p, scam_vars, unicast_vars->portOut);
 				return -2; //We close the connection afterwards
 			}
 			else if(strstr(client->buffer +pos ,"/monitor/signal_power.json ")==(client->buffer +pos))
@@ -956,7 +961,7 @@ int unicast_handle_message(unicast_parameters_t *unicast_vars,
 			else if(strstr(client->buffer +pos ,"/monitor/state.xml ")==(client->buffer +pos))
 			{
 				log_message( log_module, MSG_DETAIL,"HTTP request for XML State\n");
-				unicast_send_xml_state(number_of_channels, channels, client->Socket, strengthparams, auto_p, cam_p, scam_vars);
+				unicast_send_xml_state(number_of_channels, channels, client->Socket, strengthparams, auto_p, cam_p, scam_vars, unicast_vars->portOut);
 				return -2; //We close the connection afterwards
 			}
 			//statistics, text version
@@ -1247,17 +1252,24 @@ unicast_send_streamed_channels_list (int number_of_channels, mumudvb_channel_t *
 		if (channels[curr_channel].channel_ready>=READY)
 		{
 			if(host)
-				unicast_reply_write(reply, "Channel number %d : %s<br>Unicast link : <a href=\"http://%s/bysid/%d\">http://%s/bysid/%d</a><br>Multicast ip : %s:%d<br><br>\r\n",
+				unicast_reply_write(reply, "Channel number %d : %s<br>Unicast link : <a href=\"http://%s/bysid/%d\">http://%s/bysid/%d</a><br>Multicast ip : %s:%d<br>\r\n",
 						curr_channel+1,
 						channels[curr_channel].name,
 						host,channels[curr_channel].service_id,
 						host,channels[curr_channel].service_id,
 						channels[curr_channel].ip4Out,channels[curr_channel].portOut);
 			else
-				unicast_reply_write(reply, "Channel number %d : \"%s\"<br>Multicast ip : %s:%d<br><br>\r\n",
+				unicast_reply_write(reply, "Channel number %d : \"%s\"<br>Multicast ip : %s:%d<br>\r\n",
 						curr_channel+1,
 						channels[curr_channel].name,
 						channels[curr_channel].ip4Out,channels[curr_channel].portOut);
+			if (channels[curr_channel].atsc_program_title[0])
+				unicast_reply_write(reply, "Now playing : %s<br>\r\n",
+						channels[curr_channel].atsc_program_title);
+			if (channels[curr_channel].atsc_program_description[0])
+				unicast_reply_write(reply, "Description : %s<br>\r\n",
+						channels[curr_channel].atsc_program_description);
+			unicast_reply_write(reply, "<br>\r\n");
 		}
 	unicast_reply_write(reply, HTTP_CHANNELS_REPLY_END);
 
@@ -1269,6 +1281,69 @@ unicast_send_streamed_channels_list (int number_of_channels, mumudvb_channel_t *
 	}
 
 	return 0;
+}
+
+/** Escape text for use inside an M3U EXTINF attribute value. */
+static void m3u_escape_attr(char *dst, size_t dst_size, const char *src)
+{
+	size_t di = 0;
+	if (!dst || dst_size == 0)
+		return;
+	if (!src)
+	{
+		dst[0] = '\0';
+		return;
+	}
+	while (*src && di + 1 < dst_size)
+	{
+		char c = *src++;
+		if (c == '"' || c == '\r' || c == '\n')
+			c = ' ';
+		dst[di++] = c;
+	}
+	dst[di] = '\0';
+}
+
+/** Write #EXTINF for a channel, including ATSC now-playing title/description when known. */
+static void unicast_reply_write_channel_extinf(struct unicast_reply *reply, mumudvb_channel_t *channel)
+{
+	const char *name = (channel->name[0]) ? channel->name : "Unknown";
+	char display[MAX_NAME_LEN * 2 + 4];
+	char attr_name[MAX_NAME_LEN];
+	char attr_title[MAX_NAME_LEN];
+	char attr_desc[MAX_NAME_LEN];
+	size_t nlen;
+
+	m3u_escape_attr(attr_name, sizeof(attr_name), name);
+
+	nlen = strlen(name);
+	if (nlen >= sizeof(display))
+		nlen = sizeof(display) - 1;
+	memcpy(display, name, nlen);
+	display[nlen] = '\0';
+	if (channel->atsc_program_title[0] && nlen + 4 < sizeof(display))
+	{
+		memcpy(display + nlen, " - ", 3);
+		nlen += 3;
+		strncpy(display + nlen, channel->atsc_program_title, sizeof(display) - nlen - 1);
+		display[sizeof(display) - 1] = '\0';
+	}
+
+	if (channel->atsc_program_title[0] || channel->atsc_program_description[0])
+	{
+		m3u_escape_attr(attr_title, sizeof(attr_title), channel->atsc_program_title);
+		m3u_escape_attr(attr_desc, sizeof(attr_desc), channel->atsc_program_description);
+		unicast_reply_write(reply,
+				"#EXTINF:0 tvg-name=\"%s\" tvg-title=\"%s\" tvg-description=\"%s\",%s\r\n",
+				attr_name,
+				attr_title,
+				attr_desc,
+				display);
+	}
+	else
+	{
+		unicast_reply_write(reply, "#EXTINF:0,%s\r\n", name);
+	}
 }
 
 
@@ -1320,16 +1395,16 @@ unicast_send_play_list_unicast (int number_of_channels, mumudvb_channel_t *chann
 
 			if(!perport)
 			{
-				unicast_reply_write(reply, "#EXTINF:0,%s\r\nhttp://%s:%d/bysid/%d\r\n",
-						channels[curr_channel].name,
+				unicast_reply_write_channel_extinf(reply, &channels[curr_channel]);
+				unicast_reply_write(reply, "http://%s:%d/bysid/%d\r\n",
 						http_buf,
 						unicast_portOut ,
 						channels[curr_channel].service_id);
 			}
 			else if(channels[curr_channel].unicast_port)
 			{
-				unicast_reply_write(reply, "#EXTINF:0,%s\r\nhttp://%s:%d/\r\n",
-						channels[curr_channel].name,
+				unicast_reply_write_channel_extinf(reply, &channels[curr_channel]);
+				unicast_reply_write(reply, "http://%s:%d/\r\n",
 						http_buf,
 						channels[curr_channel].unicast_port);
 			}
@@ -1438,8 +1513,8 @@ unicast_send_play_list_multicast (int number_of_channels, mumudvb_channel_t *cha
 			else
 				strcpy(urlheader,"udp");
 
-			unicast_reply_write(reply, "#EXTINF:0,%s\r\n%s://%s%s:%d\r\n",
-					channels[curr_channel].name,
+			unicast_reply_write_channel_extinf(reply, &channels[curr_channel]);
+			unicast_reply_write(reply, "%s://%s%s:%d\r\n",
 					urlheader,
 					vlcchar,
 					channels[curr_channel].ip4Out,

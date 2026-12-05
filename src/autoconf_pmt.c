@@ -86,7 +86,7 @@ void autoconf_get_pmt_pids(auto_p_t *auto_p, mumudvb_ts_packet_t *pmt, int *pids
 	//search in the main loop
 	if(program_info_length > 0)
 	{
-		while(len = pmt_find_descriptor(0x09,pmt->data_full+PMT_LEN,program_info_length,&pos),len)
+		while(n_ca_descr < 255 && (len = pmt_find_descriptor(0x09,pmt->data_full+PMT_LEN,program_info_length,&pos),len))
 		{
 			log_message( log_module,  MSG_FLOOD,"  Found a CA descr in main loop at pos %d", pos);
 
@@ -103,7 +103,7 @@ void autoconf_get_pmt_pids(auto_p_t *auto_p, mumudvb_ts_packet_t *pmt, int *pids
 		descr_header=(pmt_info_t *)(pmt->data_full+i);
 		//We get the length of the descriptor
 		descr_section_len=HILO(descr_header->ES_info_length);        //ES_info_length
-		while(len = pmt_find_descriptor(0x09,pmt->data_full+i+PMT_INFO_LEN,descr_section_len, &pos),len)
+		while(n_ca_descr < 255 && (len = pmt_find_descriptor(0x09,pmt->data_full+i+PMT_INFO_LEN,descr_section_len, &pos),len))
 		{
 			log_message( log_module,  MSG_FLOOD,"  Found a CA descr in program loop (%d) at relative pos %d", i, pos);
 			pos_ca_descr[n_ca_descr] = pos+i+PMT_INFO_LEN;
@@ -121,9 +121,14 @@ void autoconf_get_pmt_pids(auto_p_t *auto_p, mumudvb_ts_packet_t *pmt, int *pids
 		pid=HILO(ca_descriptor->CA_PID);
 		pid_type=PID_ECM;
 		log_message( log_module,  MSG_DEBUG,"  ECM \tPID %d\n",pid);
+		if (*num_pids >= MAX_PIDS)
+		{
+			log_message( log_module,  MSG_ERROR, "Too many PIDs while parsing CA descriptors : %d\n", *num_pids);
+			break;
+		}
 		pids[*num_pids]=pid;
 		pids_type[*num_pids]=pid_type;
-		snprintf(temp_pids_language[*num_pids],4,"%s",language);
+		memcpy(temp_pids_language[*num_pids], language, 4);
 		(*num_pids)++;
 
 		// get the EMM PID
@@ -145,6 +150,11 @@ void autoconf_get_pmt_pids(auto_p_t *auto_p, mumudvb_ts_packet_t *pmt, int *pids
 			}
 			if (pid_already_added == 0)
 			{
+				if (*num_pids >= MAX_PIDS)
+				{
+					log_message( log_module,  MSG_ERROR, "Too many PIDs while adding EMM PID : %d\n", *num_pids);
+					break;
+				}
 				pids[*num_pids]=ca_system->emm_pid;
 				pids_type[*num_pids]=PID_EMM;
 				(*num_pids)++;
@@ -179,7 +189,7 @@ void autoconf_get_pmt_pids(auto_p_t *auto_p, mumudvb_ts_packet_t *pmt, int *pids
 		descr_section_len=HILO(descr_header->ES_info_length);        //ES_info_length
 
 		// Default language value if not found
-		snprintf(language,4,"%s","---");
+		memcpy(language, "---", 4);
 		// Default, no position found
 		pos=0;
 
@@ -226,6 +236,18 @@ void autoconf_get_pmt_pids(auto_p_t *auto_p, mumudvb_ts_packet_t *pmt, int *pids
 		case 0x81: /* Audio per ATSC A/53B [2] Annex B */
 			pid_type=PID_AUDIO_ATSC;
 			log_message( log_module,  MSG_DEBUG,"  Audio ATSC A/53B \tPID %d\n",pid);
+			break;
+		case 0x82: /* SCTE-27 subtitling / synchronous data (ATSC/SCTE) */
+			pid_type=PID_EXTRA_SUBTITLE;
+			log_message( log_module,  MSG_DEBUG,"  SCTE-27 Subtitling \tPID %d\n",pid);
+			break;
+		case 0x86: /* SCTE-35 splice information table (Digital Program Insertion) */
+			pid_type=PID_EXTRA_SCTE35;
+			log_message( log_module,  MSG_DEBUG,"  SCTE-35 \tPID %d\n",pid);
+			break;
+		case 0x87: /* E-AC-3 audio per ATSC A/52 Annex G */
+			pid_type=PID_AUDIO_EAC3;
+			log_message( log_module,  MSG_DEBUG,"  Audio E-AC-3 (ATSC) \tPID %d\n",pid);
 			break;
 		case 0x05: /* ITU-T Rec. H.222.0 | ISO/IEC 13818-1 private_sections */
 			// Digital Storage Medium Command and Control (DSM-CC) cf H.222.0 | ISO/IEC 13818-1 annex B
@@ -368,7 +390,7 @@ void autoconf_get_pmt_pids(auto_p_t *auto_p, mumudvb_ts_packet_t *pmt, int *pids
 
 		pids[*num_pids]=pid;
 		pids_type[*num_pids]=pid_type;
-		snprintf(temp_pids_language[*num_pids],4,"%s",language);
+		memcpy(temp_pids_language[*num_pids], language, 4);
 		(*num_pids)++;
 		if (*num_pids >= MAX_PIDS)
 		{
@@ -444,7 +466,7 @@ int autoconf_read_pmt(auto_p_t *auto_p, mumudvb_channel_t *channel, mumudvb_ts_p
 	{
 		temp_pids[temp_num_pids]=channel->pid_i.pcr_pid;
 		temp_pids_type[temp_num_pids]=PID_PCR;
-		snprintf(temp_pids_language[temp_num_pids],4,"%s","---");
+		memcpy(temp_pids_language[temp_num_pids], "---", 4);
 		temp_num_pids++;
 	}
 	log_message( log_module,  MSG_DEBUG, "PCR pid %d\n",channel->pid_i.pcr_pid);
@@ -511,7 +533,7 @@ int autoconf_read_pmt(auto_p_t *auto_p, mumudvb_channel_t *channel, mumudvb_ts_p
 			//+1 because PMT is already set
 			channel->pid_i.pids[i+1]=temp_pids[i];
 			channel->pid_i.pids_type[i+1]=temp_pids_type[i];
-			snprintf(channel->pid_i.pids_language[i+1],4,"%s",temp_pids_language[i]);
+			memcpy(channel->pid_i.pids_language[i+1], temp_pids_language[i], 4);
 		}
 		channel->pid_i.num_pids=temp_num_pids+1;
 

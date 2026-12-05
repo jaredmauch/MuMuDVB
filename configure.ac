@@ -4,21 +4,26 @@
 AC_PREREQ([2.61])
 AC_INIT([MuMuDVB], [m4_join([_], [2.1.0], m4_chomp_all(m4_esyscmd([git rev-parse HEAD])))], [mumudvb@braice.net])
 AC_CONFIG_SRCDIR([src/mumudvb.c])
-AC_CONFIG_MACRO_DIR([m4])
 AM_INIT_AUTOMAKE
 AC_CONFIG_HEADERS([src/config.h])
 
 # Checks for programs.
+# AC_PROG_CC (autoconf >= 2.70) already probes for a C11 compiler.
+# AC_PROG_CC_STDC is obsolete and expands to nothing useful.
 AC_PROG_CC
-AC_PROG_CC_STDC
 AC_PROG_INSTALL
 AC_PROG_MAKE_SET
 
 dnl
-dnl Iconv stuff
+dnl Charset conversion for service names. iconv is in libc on glibc and in
+dnl libiconv elsewhere. This used to be AM_GNU_GETTEXT_VERSION + AM_ICONV,
+dnl which require gettext's m4 macros even though this project has no
+dnl translations. AC_SEARCH_LIBS defines HAVE_ICONV the same way and adds
+dnl -liconv to LIBS only when iconv is not already in libc.
 dnl
-AM_GNU_GETTEXT_VERSION([0.15])
-AM_ICONV
+AC_SEARCH_LIBS([iconv], [iconv],
+  [AC_DEFINE([HAVE_ICONV], [1], [Define if you have the iconv() function and it works.])],
+  [AC_MSG_WARN([iconv not found; service name charset conversion will be disabled])])
 
 dnl
 dnl dvb-api support (disable on request or check existence of header)

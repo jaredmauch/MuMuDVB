@@ -521,30 +521,36 @@ int socket_to_string(int sock, char *pDest, size_t len)
     if (!pDest)
         return -1;
 
-    /* get sockaddr for socket */
-    rv = getsockname(sock, (struct sockaddr *)&addr, &l);
+    /* Peer (remote client) address — not the local/server side of the socket */
+    rv = getpeername(sock, (struct sockaddr *)&addr, &l);
     if (rv == 0)
         return sockaddr_to_string(&addr, pDest, len);
 
-    log_message(log_module, MSG_ERROR, "getsockname failed : %s", strerror(errno));
+    log_message(log_module, MSG_ERROR, "getpeername failed : %s", strerror(errno));
     return rv;
 }
 
 int sockaddr_to_string(struct sockaddr_storage *sa, char *pDest, size_t len)
 {
+    char host[INET6_ADDRSTRLEN];
     char cPort[6] = { 0, };
     int rv;
+    int n;
 
-    if (!pDest)
+    if (!pDest || len == 0)
         return -1;
+    pDest[0] = '\0';
 
-    /* turn into text string IP */
-    rv = getnameinfo((struct sockaddr *)sa, sizeof(struct sockaddr_storage), pDest, len, cPort, sizeof(cPort), NI_NUMERICHOST | NI_NUMERICSERV);
+    /* turn into text string IP (host buffer sized for address only) */
+    rv = getnameinfo((struct sockaddr *)sa, sizeof(struct sockaddr_storage),
+            host, sizeof(host), cPort, sizeof(cPort),
+            NI_NUMERICHOST | NI_NUMERICSERV);
 
-    /* append port. pDest has enough space beacuse it's IPV6_CHAR_LEN size */
+    /* append port, respecting caller buffer length */
     if (rv == 0) {
-        strcat(pDest, ":");
-        strcat(pDest, cPort);
+        n = snprintf(pDest, len, "%s:%s", host, cPort);
+        if (n < 0 || (size_t)n >= len)
+            return -1;
     }
 
     return rv;
@@ -556,7 +562,8 @@ int socket_to_string_port(int sock, char *pDestAddr, size_t destLen, char *pDest
     socklen_t l = sizeof(struct sockaddr_storage);
     int rv;
 
-    rv = getsockname(sock, (struct sockaddr *)&sa, &l);
+    /* Peer (remote client) address/port used for remote_address in monitor JSON/XML */
+    rv = getpeername(sock, (struct sockaddr *)&sa, &l);
     if (rv == 0)
         rv = getnameinfo((struct sockaddr *)&sa, sizeof(struct sockaddr_storage), pDestAddr, destLen, pDestPort, portLen, NI_NUMERICHOST | NI_NUMERICSERV);
 
